@@ -106,26 +106,18 @@ def organize(folder: Path, dry_run: bool = False) -> None:
         print("Nothing to organize - the folder is already empty (or only has folders).")
         return
 
-    moves = []          # (source, destination) for real moves
-    log_entries = []    # saved to JSON for undo
+    moves = []  # (source, destination, category) planned for this run
 
     for file_path in files:
         category = get_category(file_path.name)
         target_dir = folder / category
         destination = unique_destination(target_dir, file_path.name)
-
-        moves.append((file_path, destination))
-        log_entries.append({
-            "moved": str(file_path),
-            "to": str(destination),
-            "category": category,
-            "time": datetime.now().isoformat(timespec="seconds"),
-        })
+        moves.append((file_path, destination, category))
 
     # -- Show the plan -------------------------------------------------
     print(f"\n{'DRY RUN - nothing will be moved' if dry_run else 'ORGANIZING'}: {folder}")
     print("-" * 60)
-    for source, destination in moves:
+    for source, destination, _category in moves:
         print(f"  {source.name:45} ->  {destination.parent.name}\\{destination.name}")
     print("-" * 60)
     print(f"Total files: {len(moves)}")
@@ -135,16 +127,41 @@ def organize(folder: Path, dry_run: bool = False) -> None:
         return
 
     # -- Execute the moves ---------------------------------------------
-    for source, destination in moves:
-        destination.parent.mkdir(exist_ok=True)
-        shutil.move(str(source), str(destination))
+    # A single locked or read-only file must not abort the run or discard the
+    # undo log for the files that did move, so failures are collected per file.
+    log_entries = []  # saved to JSON for undo
+    failures = []
+
+    for source, destination, category in moves:
+        try:
+            destination.parent.mkdir(exist_ok=True)
+            shutil.move(str(source), str(destination))
+        except OSError as error:
+            failures.append((source, error))
+            continue
+        log_entries.append({
+            "moved": str(source),
+            "to": str(destination),
+            "category": category,
+            "time": datetime.now().isoformat(timespec="seconds"),
+        })
 
     # Save the log so the run can be undone
     log_path = folder / LOG_FILE_NAME
-    log_path.write_text(json.dumps(log_entries, indent=2), encoding="utf-8")
-    print(f"\nDone! {len(moves)} file(s) organized.")
-    print(f"Log saved to: {log_path}")
-    print("Tip: run with --undo to put everything back.\n")
+    if log_entries:
+        log_path.write_text(json.dumps(log_entries, indent=2), encoding="utf-8")
+
+    print(f"\nDone! {len(log_entries)} file(s) organized.")
+    if log_entries:
+        print(f"Log saved to: {log_path}")
+        print("Tip: run with --undo to put everything back.\n")
+
+    if failures:
+        print(f"{len(failures)} file(s) could not be moved:")
+        for source, error in failures:
+            print(f"  {source.name}: {error}")
+        print()
+        sys.exit(1)
 
 
 def undo(folder: Path) -> None:
@@ -156,6 +173,7 @@ def undo(folder: Path) -> None:
 
     entries = json.loads(log_path.read_text(encoding="utf-8"))
     restored = 0
+    touched_dirs = set()
 
     for entry in entries:
         moved_to = Path(entry["to"])
@@ -164,11 +182,18 @@ def undo(folder: Path) -> None:
             moved_from.parent.mkdir(exist_ok=True)
             shutil.move(str(moved_to), str(unique_destination(moved_from.parent, moved_from.name)))
             restored += 1
+            touched_dirs.add(moved_to.parent)
 
-    # Clean up now-empty category folders (but never touch the log or hidden files)
-    for child in folder.iterdir():
-        if child.is_dir() and not any(child.iterdir()):
-            child.rmdir()
+    # Remove only the category folders this run actually wrote into, and only
+    # once they are empty. Sweeping every empty directory also deleted folders
+    # the user had created themselves (an empty project folder in Downloads,
+    # for example), which made --undo destructive.
+    for directory in sorted(touched_dirs, key=lambda path: len(path.parts), reverse=True):
+        try:
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+        except OSError:
+            pass
 
     log_path.unlink(missing_ok=True)
     print(f"\nUndo complete! {restored} file(s) moved back. Empty category folders removed.\n")
