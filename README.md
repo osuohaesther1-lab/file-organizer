@@ -8,7 +8,7 @@ A Python tool that automatically organizes a messy folder (like Downloads) into 
 
 ## ✨ Features
 
-- **14 smart categories** based on file extension
+- **10 smart categories** (plus `Other`) covering 78 file extensions
 - **Dry-run mode** — preview every move before anything happens
 - **Undo mode** — put everything back with one command
 - **Collision-safe** — never overwrites; renames duplicates as `file (1).ext`
@@ -42,3 +42,17 @@ Images, Documents, Spreadsheets, Presentations, Videos, Audio, Archives, Code, I
 - Only files directly inside the target folder are moved (subfolders untouched)
 - Hidden files (starting with `.`) are skipped
 - Name collisions are handled by auto-renaming — nothing is ever overwritten
+- `--undo` only removes the category folders that run created, and only once they are empty — your own folders are never touched
+- A file that cannot be moved (locked or read-only) is reported and skipped, and the run still saves an undo log for the files that did move
+
+## 🧪 Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+## 📄 License
+
+MIT — see [LICENSE](LICENSE).
+
